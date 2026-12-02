@@ -207,7 +207,7 @@ test("create_transcription with url posts the link and options, with the idempot
     startS: 10,
     endS: 100,
     shareLink: true,
-    settings: { spokenLanguage: "en", speakerLabels: "on", summary: true, title: true },
+    settings: { spokenLanguage: "en", speakerLabels: "on", summary: true, title: true, summaryTranslations: true },
   });
   assert.deepEqual(r.structuredContent, {
     createdAt: T0,
@@ -224,13 +224,20 @@ test("create_transcription with url posts the link and options, with the idempot
   assert.deepEqual(JSON.parse(r.content[0].text), r.structuredContent);
 });
 
+test("create_transcription with summary false asks for no title, summary or summary translations", async () => {
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  await call(client, "create_transcription", { url: "https://example.com/a.mp3", summary: false });
+  const [post] = only("POST", "/v1/transcriptions");
+  assert.deepEqual(post.body.settings, { speakerLabels: "auto", summary: false, title: false, summaryTranslations: false });
+});
+
 test("create_transcription with url: defaults are speaker labels auto, no share link, no key; a replay says so; a missing job is fetched", async () => {
   fake.on("POST", "/v1/transcriptions", { status: 201, body: tx({ job: null }), headers: { "idempotent-replayed": "true" } });
   fake.on("GET", `/v1/transcriptions/${TID}/job`, { body: job("fetching") });
   const r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", fileBase64: null });
   const [post] = only("POST", "/v1/transcriptions");
   assert.equal(post.headers["idempotency-key"], undefined);
-  assert.deepEqual(post.body, { url: "https://example.com/a.mp3", shareLink: false, settings: { speakerLabels: "auto" } });
+  assert.deepEqual(post.body, { url: "https://example.com/a.mp3", shareLink: false, settings: { speakerLabels: "auto", summary: true, title: true, summaryTranslations: true } });
   assert.equal(r.structuredContent.replayed, true);
   assert.equal(r.structuredContent.state, "fetching");
   assert.deepEqual(seen(), ["POST /v1/transcriptions", `GET /v1/transcriptions/${TID}/job`]);
@@ -251,7 +258,7 @@ test("create_transcription with fileBase64 uploads the decoded file as multipart
   const [post] = only("POST", "/v1/transcriptions");
   assert.match(post.headers["content-type"], /^multipart\/form-data; boundary=/);
   assert.equal(post.headers["idempotency-key"], "m-1");
-  assert.deepEqual(JSON.parse(post.body.options), { settings: { speakerLabels: "auto", summary: true, title: true }, shareLink: false });
+  assert.deepEqual(JSON.parse(post.body.options), { settings: { speakerLabels: "auto", summary: true, title: true, summaryTranslations: true }, shareLink: false });
   assert.equal(post.body.file.name, "meeting.m4a");
   assert.equal(post.body.file.type, "audio/mp4");
   assert.deepEqual(post.body.file.bytes, bytes);
@@ -1168,7 +1175,7 @@ test("start_broadcast makes a broadcast named after the host, adds the stream an
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(seen(), ["POST /v1/broadcasts", `POST /v1/broadcasts/${BID}/audio-sources`, `POST /v1/broadcasts/${BID}/record`]);
   const [create] = only("POST", "/v1/broadcasts");
-  assert.deepEqual(create.body, { name: "radio.example" });
+  assert.deepEqual(create.body, { name: "radio.example", settings: { summary: true, title: true, summaryTranslations: true } });
   assert.equal(create.headers["idempotency-key"], "sun-1:broadcast");
   assert.deepEqual(only("POST", `/v1/broadcasts/${BID}/audio-sources`)[0].body, { url: STREAM });
   const [rec] = only("POST", `/v1/broadcasts/${BID}/record`);

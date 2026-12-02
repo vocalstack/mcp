@@ -286,10 +286,10 @@ function transcribeOptions(a: Args): Json {
   const spoken = a.str("spokenLanguage");
   if (spoken !== undefined) settings.spokenLanguage = spoken;
   settings.speakerLabels = a.oneOf("speakerLabels", ["auto", "on", "off"], "auto");
-  if (a.bool("summary")) {
-    settings.summary = true;
-    settings.title = true;
-  }
+  const summary = optBool(a, "summary") ?? true;
+  settings.summary = summary;
+  settings.title = summary;
+  settings.summaryTranslations = summary;
   const options: Json = { settings, shareLink: a.bool("shareLink") };
   put(options, "name", a.str("name"));
   put(options, "startS", a.num("startS"));
@@ -865,6 +865,8 @@ async function deleteTranscription(a: Args, ctx: Context): Promise<Json> {
   return out;
 }
 
+const SUMMARIZED = { summary: true, title: true, summaryTranslations: true };
+
 function optBool(a: Args, k: string): boolean | undefined {
   const v = a.raw[k];
   if (v === undefined || v === null) return undefined;
@@ -1145,7 +1147,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
       throw bad("`spokenLanguage` and `spokenTranslations` go with `streamUrl`; to set them ahead, use update_broadcast on the new broadcast");
     }
     const name = a.str("name")?.trim() || "Live stream";
-    const made = await ctx.api.request("POST", "/v1/broadcasts", { json: { name }, idempotencyKey: key && stepKey(key, "broadcast"), signal: ctx.signal });
+    const made = await ctx.api.request("POST", "/v1/broadcasts", { json: { name, settings: SUMMARIZED }, idempotencyKey: key && stepKey(key, "broadcast"), signal: ctx.signal });
     const b = made.data;
     return {
       broadcastId: b.id,
@@ -1172,7 +1174,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
       }
     }
     const made = await ctx.api.request("POST", "/v1/broadcasts", {
-      json: { name },
+      json: { name, settings: SUMMARIZED },
       idempotencyKey: key && stepKey(key, "broadcast"),
       signal: ctx.signal,
     });
