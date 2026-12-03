@@ -510,6 +510,8 @@ async function getTranscription(a: Args, ctx: Context): Promise<Json> {
     const first = links?.links?.[0];
     if (first?.url) status.shareUrl = first.url;
   } catch {}
+  const meta = metadataOf(t);
+  if (meta) status.metadata = meta;
   const out: Json = { status };
   if (timedOut !== undefined) out.timedOut = timedOut;
   if (format === "none") return out;
@@ -1013,6 +1015,15 @@ function consentError(e: unknown): never {
   throw e;
 }
 
+function metadataOf(t: Json): Json | undefined {
+  const m = t?.metadata;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return undefined;
+  const { custom, ...system } = m as Json;
+  const hasSystem = Object.values(system).some((v) => v !== null && v !== undefined);
+  const hasCustom = custom && typeof custom === "object" && Object.keys(custom).length > 0;
+  return hasSystem || hasCustom ? m : undefined;
+}
+
 async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
   const id = a.id("transcriptionId");
   let name = a.str("name");
@@ -1028,8 +1039,11 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
   const cloned = optBool(a, "clonedVoices");
   const consent = a.bool("consent");
   if (summary === false) throw bad("`summary` takes only true (write one now); a summary is never deleted");
-  if (name === undefined && share === undefined && summary === undefined && cloned === undefined && restore === undefined) {
-    throw bad("give at least one of `name`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
+  const metadata = a.raw.metadata;
+  if (metadata !== undefined && metadata !== null && (typeof metadata !== "object" || Array.isArray(metadata))) throw bad("`metadata` must be an object");
+  const hasMetadata = metadata !== undefined && metadata !== null;
+  if (name === undefined && share === undefined && summary === undefined && cloned === undefined && restore === undefined && !hasMetadata) {
+    throw bad("give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
   }
   if (cloned === true && !consent) throw bad(NEEDS_CONSENT);
   let t = await transcription(ctx, id);
@@ -1040,9 +1054,10 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
     throw new ToolError("invalid_state", "This transcription is in the trash; pass restore: true to bring it back.");
   }
   const written = summary === true ? await writeSummary(ctx, id, t) : undefined;
-  if (name !== undefined || cloned !== undefined) {
+  if (name !== undefined || cloned !== undefined || hasMetadata) {
     const body: Json = {};
     if (name !== undefined) body.name = name;
+    if (hasMetadata) body.metadata = metadata;
     if (cloned !== undefined) body.settings = { voiceCloning: cloned, voiceCloningConsent: consent };
     try {
       t = (await ctx.api.request("PATCH", path("/v1/transcriptions/", id), { json: body, signal: ctx.signal })).data;
@@ -1058,7 +1073,7 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
     for (const l of links) await ctx.api.request("DELETE", path("/v1/share-links/", l.id), { signal: ctx.signal });
     links = [];
   }
-  const out: Json = { transcriptionId: t.id, name: t.name, shareUrl: links[0]?.url ?? null, clonedVoices: t.settings?.voiceCloning === true };
+  const out: Json = { transcriptionId: t.id, name: t.name, metadata: t.metadata ?? {}, shareUrl: links[0]?.url ?? null, clonedVoices: t.settings?.voiceCloning === true };
   if (restore !== undefined) out.restored = restored;
   if (written) out.summary = written;
   return out;

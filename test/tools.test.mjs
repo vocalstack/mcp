@@ -786,8 +786,29 @@ test("update_transcription summary true writes one; a read-only key is refused; 
   r = await call(client, "update_transcription", { transcriptionId: TID, summary: false });
   assert.equal(r.content[0].text, "`summary` takes only true (write one now); a summary is never deleted");
   r = await call(client, "update_transcription", { transcriptionId: TID });
-  assert.equal(r.content[0].text, "give at least one of `name`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
+  assert.equal(r.content[0].text, "give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
   assert.equal(fake.requests.length, 0);
+});
+
+test("update_transcription sends metadata and returns it; get_transcription shows it once set", async () => {
+  const meta = { event: "Sunday service", custom: { preacher: "John Smith" } };
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx() });
+  fake.on("PATCH", `/v1/transcriptions/${TID}`, { body: tx({ metadata: meta }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [] } });
+  let r = await call(client, "update_transcription", { transcriptionId: TID, metadata: meta });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { metadata: meta });
+  assert.deepEqual(r.structuredContent.metadata, meta);
+  fake.reset();
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done"), metadata: meta }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [] } });
+  r = await call(client, "get_transcription", { transcriptionId: TID, format: "none" });
+  assert.deepEqual(r.structuredContent.status.metadata, meta);
+  fake.reset();
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done"), metadata: {} }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [] } });
+  r = await call(client, "get_transcription", { transcriptionId: TID, format: "none" });
+  assert.equal(r.structuredContent.status.metadata, undefined);
 });
 
 test("update_transcription renames, shares and unshares", async () => {
@@ -799,7 +820,7 @@ test("update_transcription renames, shares and unshares", async () => {
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { name: "Board call" });
   assert.deepEqual(only("POST", `/v1/transcriptions/${TID}/share-links`)[0].body, { label: "Shared link" });
-  assert.deepEqual(r.structuredContent, { clonedVoices: false, name: "Board call", shareUrl: "https://vocalstack.com/t/abc", transcriptionId: TID });
+  assert.deepEqual(r.structuredContent, { clonedVoices: false, metadata: {}, name: "Board call", shareUrl: "https://vocalstack.com/t/abc", transcriptionId: TID });
   fake.reset();
   fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx() });
   fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [{ id: "l1", url: "https://vocalstack.com/t/abc" }] } });
@@ -913,7 +934,7 @@ test("update_transcription clonedVoices patches voiceCloning with the consent be
   let r = await call(client, "update_transcription", { transcriptionId: TID, clonedVoices: true, consent: true });
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { settings: { voiceCloning: true, voiceCloningConsent: true } });
-  assert.deepEqual(r.structuredContent, { clonedVoices: true, name: "Episode 12", shareUrl: null, transcriptionId: TID });
+  assert.deepEqual(r.structuredContent, { clonedVoices: true, metadata: {}, name: "Episode 12", shareUrl: null, transcriptionId: TID });
   fake.reset();
   fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx() });
   fake.on("PATCH", `/v1/transcriptions/${TID}`, { body: tx() });
