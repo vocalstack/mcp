@@ -1151,6 +1151,28 @@ async function updateBroadcast(a: Args, ctx: Context): Promise<Json> {
 }
 
 const ON_AIR = "This broadcast is already on air; end its run first (update_broadcast with onAir false) or use another broadcast.";
+const RECORDED = "This link is not live: it is a recording, so it is transcribed as one (as create_transcription would), with no broadcast and nothing on air.";
+
+function notLive(e: unknown): boolean {
+  return e instanceof ToolError && e.code === "invalid_options" && e.details?.reason === "not_live";
+}
+
+async function recordedAsFile(a: Args, ctx: Context, url: string, spoken: string | undefined, key: string | undefined): Promise<Json> {
+  const settings: Json = { ...SUMMARIZED };
+  if (spoken !== undefined && spoken !== "" && spoken !== "auto") settings.spokenLanguage = spoken;
+  const json: Json = { url, settings };
+  const name = a.str("name");
+  if (name !== undefined) json.name = name;
+  const res = await ctx.api.request("POST", "/v1/transcriptions", { json, idempotencyKey: key && stepKey(key, "recorded"), signal: ctx.signal });
+  const t: Json = res.data;
+  if (!t.job) t.job = await ctx.api.get(path("/v1/transcriptions/", t.id, "/job"), undefined, ctx.signal);
+  const v = statusOf(t);
+  v.live = false;
+  v.message = RECORDED;
+  v.next = `Call get_transcription with this transcriptionId and waitS (up to ${WAIT_MAX_S}) to wait for the text.`;
+  if (res.headers.get("idempotent-replayed") === "true") v.replayed = true;
+  return v;
+}
 
 async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
   const key = idempotencyKey(a);
@@ -1188,11 +1210,17 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
         name = "Live stream";
       }
     }
-    const made = await ctx.api.request("POST", "/v1/broadcasts", {
-      json: { name, settings: SUMMARIZED },
-      idempotencyKey: key && stepKey(key, "broadcast"),
-      signal: ctx.signal,
-    });
+    let made;
+    try {
+      made = await ctx.api.request("POST", "/v1/broadcasts", {
+        json: { name, settings: SUMMARIZED, audioSources: [{ url }] },
+        idempotencyKey: key && stepKey(key, "broadcast"),
+        signal: ctx.signal,
+      });
+    } catch (e) {
+      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key);
+      throw e;
+    }
     b = made.data;
     if (made.headers.get("idempotent-replayed") === "true") b = await broadcast(ctx, b.id);
   }
@@ -1217,12 +1245,17 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
     }
     if (grant.headers.get("idempotent-replayed") !== "true") throw refuse();
   } else {
-    if (!(b.audioSources ?? []).some((s: Json) => s.url === url)) {
-      b = (await ctx.api.request("POST", path("/v1/broadcasts/", b.id, "/audio-sources"), { json: { url }, signal: ctx.signal })).data;
+    try {
+      if (!(b.audioSources ?? []).some((s: Json) => s.url === url)) {
+        b = (await ctx.api.request("POST", path("/v1/broadcasts/", b.id, "/audio-sources"), { json: { url }, signal: ctx.signal })).data;
+      }
+      const source = (b.audioSources ?? []).find((s: Json) => s.url === url)?.id;
+      if (!source) throw new ToolError("internal", "the stream was not added");
+      grant = await record(source);
+    } catch (e) {
+      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key);
+      throw e;
     }
-    const source = (b.audioSources ?? []).find((s: Json) => s.url === url)?.id;
-    if (!source) throw new ToolError("internal", "the stream was not added");
-    grant = await record(source);
   }
   const v: Json = {
     broadcastId: b.id,

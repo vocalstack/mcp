@@ -1189,16 +1189,14 @@ const STREAM = "https://www.radio.example/live.m3u8";
 const grant = (state = "live") => ({ transcription: { ...liveTx(state), id: TID } });
 
 test("start_broadcast makes a broadcast named after the host, adds the stream and records it", async () => {
-  fake.on("POST", "/v1/broadcasts", { status: 201, body: bcast() });
-  fake.on("POST", `/v1/broadcasts/${BID}/audio-sources`, { status: 201, body: bcast({ audioSources: [{ id: SRC, name: "radio.example", url: STREAM }] }) });
+  fake.on("POST", "/v1/broadcasts", { status: 201, body: bcast({ audioSources: [{ id: SRC, name: "radio.example", url: STREAM }] }) });
   fake.on("POST", `/v1/broadcasts/${BID}/record`, { status: 201, body: grant() });
   const r = await call(client, "start_broadcast", { streamUrl: STREAM, spokenLanguage: "EN", spokenTranslations: true, idempotencyKey: "sun-1" });
   assert.equal(r.isError, undefined, r.content[0].text);
-  assert.deepEqual(seen(), ["POST /v1/broadcasts", `POST /v1/broadcasts/${BID}/audio-sources`, `POST /v1/broadcasts/${BID}/record`]);
+  assert.deepEqual(seen(), ["POST /v1/broadcasts", `POST /v1/broadcasts/${BID}/record`]);
   const [create] = only("POST", "/v1/broadcasts");
-  assert.deepEqual(create.body, { name: "radio.example", settings: { summary: true, title: true, summaryTranslations: true } });
+  assert.deepEqual(create.body, { name: "radio.example", settings: { summary: true, title: true, summaryTranslations: true }, audioSources: [{ url: STREAM }] });
   assert.equal(create.headers["idempotency-key"], "sun-1:broadcast");
-  assert.deepEqual(only("POST", `/v1/broadcasts/${BID}/audio-sources`)[0].body, { url: STREAM });
   const [rec] = only("POST", `/v1/broadcasts/${BID}/record`);
   assert.deepEqual(rec.body, { audioSource: SRC, settings: { spokenLanguage: "en", translationTts: true } });
   assert.equal(rec.headers["idempotency-key"], "sun-1:record");
@@ -1233,6 +1231,50 @@ test("start_broadcast on an existing broadcast reuses its stream; refuses one on
   assert.equal(r.content[0].text, "`streamUrl` must be an http(s) address");
   r = await call(client, "start_broadcast", { streamUrl: STREAM, broadcastId: "b2" });
   assert.equal(r.content[0].text, "`broadcastId` must be a UUID");
+});
+
+const VIDEO = "https://www.youtube.com/watch?v=E__JQr1bK80";
+const RECORDED = "This link is not live: it is a recording, so it is transcribed as one (as create_transcription would), with no broadcast and nothing on air.";
+const notLive = () => apiError(400, "invalid_options", "This link is not live: it is a recording. To transcribe it, create a transcription from its link instead of a live one.", { reason: "not_live" });
+
+test("start_broadcast with a recorded video transcribes it as create_transcription would, with no broadcast", async () => {
+  fake.on("POST", "/v1/broadcasts", notLive());
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  const r = await call(client, "start_broadcast", { streamUrl: VIDEO, spokenLanguage: "EN", spokenTranslations: true, idempotencyKey: "v-1" });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(seen(), ["POST /v1/broadcasts", "POST /v1/transcriptions"]);
+  const [post] = only("POST", "/v1/transcriptions");
+  assert.deepEqual(post.body, { url: VIDEO, settings: { summary: true, title: true, summaryTranslations: true, spokenLanguage: "en" } });
+  assert.equal(post.headers["idempotency-key"], "v-1:recorded");
+  assert.equal(r.structuredContent.transcriptionId, TID);
+  assert.equal(r.structuredContent.live, false);
+  assert.equal(r.structuredContent.broadcastId, undefined);
+  assert.equal(r.structuredContent.message, RECORDED);
+  assert.match(r.structuredContent.next, /get_transcription/);
+});
+
+test("start_broadcast with a recorded video on an existing broadcast transcribes it; other refusals stay errors", async () => {
+  fake.on("GET", `/v1/broadcasts/${BID}`, { body: bcast() });
+  fake.on("POST", `/v1/broadcasts/${BID}/audio-sources`, notLive());
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  let r = await call(client, "start_broadcast", { streamUrl: VIDEO, broadcastId: BID, name: "Talk" });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(seen(), [`GET /v1/broadcasts/${BID}`, `POST /v1/broadcasts/${BID}/audio-sources`, "POST /v1/transcriptions"]);
+  assert.deepEqual(only("POST", "/v1/transcriptions")[0].body, { url: VIDEO, name: "Talk", settings: { summary: true, title: true, summaryTranslations: true } });
+  assert.equal(r.structuredContent.live, false);
+  fake.reset();
+  fake.on("GET", `/v1/broadcasts/${BID}`, { body: bcast({ audioSources: [{ id: SRC, name: "r", url: VIDEO }] }) });
+  fake.on("POST", `/v1/broadcasts/${BID}/record`, notLive());
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  r = await call(client, "start_broadcast", { streamUrl: VIDEO, broadcastId: BID });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(seen(), [`GET /v1/broadcasts/${BID}`, `POST /v1/broadcasts/${BID}/record`, "POST /v1/transcriptions"]);
+  fake.reset();
+  fake.on("POST", "/v1/broadcasts", apiError(400, "invalid_options", "that is not a stream"));
+  r = await call(client, "start_broadcast", { streamUrl: STREAM });
+  assert.equal(r.isError, true);
+  assert.equal(r.structuredContent.error, "invalid_options");
+  assert.deepEqual(seen(), ["POST /v1/broadcasts"]);
 });
 
 test("start_broadcast retried with its key replays instead of starting twice", async () => {
