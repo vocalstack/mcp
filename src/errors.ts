@@ -9,6 +9,7 @@ const STATUS: Record<string, number> = {
   conflict: 409,
   invalid_state: 409,
   idempotency_key_reused: 422,
+  language_limit_reached: 409,
   rate_limited: 429,
   internal: 500,
   unavailable: 503,
@@ -22,6 +23,7 @@ const RETRYABLE = new Set([
   "rate_limited",
   "preview_pending",
   "timeout",
+  "translation_pending",
   "unavailable",
 ]);
 

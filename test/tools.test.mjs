@@ -178,7 +178,7 @@ test("arguments are held to the schema, worded as the hosted server words them",
   r = await call(client, "create_transcription", { url: "https://x", timeoutS: 5 });
   assert.equal(
     r.content[0].text,
-    "unknown argument `timeoutS`; this tool takes endS, fileBase64, filename, idempotencyKey, mimeType, name, shareLink, speakerLabels, spokenLanguage, startS, summary, url",
+    "unknown argument `timeoutS`; this tool takes endS, fileBase64, filename, idempotencyKey, mimeType, name, shareLink, speakerLabels, spokenLanguage, startS, summary, translate, translationTiming, url",
   );
   assert.deepEqual(seen(), []);
 });
@@ -207,7 +207,7 @@ test("create_transcription with url posts the link and options, with the idempot
     startS: 10,
     endS: 100,
     shareLink: true,
-    settings: { spokenLanguage: "en", speakerLabels: "on", summary: true, title: true, summaryTranslations: true },
+    settings: { spokenLanguage: "en", speakerLabels: "on", translationTiming: "phrase", summary: true, title: true, summaryTranslations: true },
   });
   assert.deepEqual(r.structuredContent, {
     createdAt: T0,
@@ -228,7 +228,7 @@ test("create_transcription with summary false asks for no title, summary or summ
   fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
   await call(client, "create_transcription", { url: "https://example.com/a.mp3", summary: false });
   const [post] = only("POST", "/v1/transcriptions");
-  assert.deepEqual(post.body.settings, { speakerLabels: "auto", summary: false, title: false, summaryTranslations: false });
+  assert.deepEqual(post.body.settings, { speakerLabels: "auto", translationTiming: "phrase", summary: false, title: false, summaryTranslations: false });
 });
 
 test("create_transcription with url: defaults are speaker labels auto, no share link, no key; a replay says so; a missing job is fetched", async () => {
@@ -237,7 +237,7 @@ test("create_transcription with url: defaults are speaker labels auto, no share 
   const r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", fileBase64: null });
   const [post] = only("POST", "/v1/transcriptions");
   assert.equal(post.headers["idempotency-key"], undefined);
-  assert.deepEqual(post.body, { url: "https://example.com/a.mp3", shareLink: false, settings: { speakerLabels: "auto", summary: true, title: true, summaryTranslations: true } });
+  assert.deepEqual(post.body, { url: "https://example.com/a.mp3", shareLink: false, settings: { speakerLabels: "auto", translationTiming: "phrase", summary: true, title: true, summaryTranslations: true } });
   assert.equal(r.structuredContent.replayed, true);
   assert.equal(r.structuredContent.state, "fetching");
   assert.deepEqual(seen(), ["POST /v1/transcriptions", `GET /v1/transcriptions/${TID}/job`]);
@@ -258,7 +258,7 @@ test("create_transcription with fileBase64 uploads the decoded file as multipart
   const [post] = only("POST", "/v1/transcriptions");
   assert.match(post.headers["content-type"], /^multipart\/form-data; boundary=/);
   assert.equal(post.headers["idempotency-key"], "m-1");
-  assert.deepEqual(JSON.parse(post.body.options), { settings: { speakerLabels: "auto", summary: true, title: true, summaryTranslations: true }, shareLink: false });
+  assert.deepEqual(JSON.parse(post.body.options), { settings: { speakerLabels: "auto", translationTiming: "phrase", summary: true, title: true, summaryTranslations: true }, shareLink: false });
   assert.equal(post.body.file.name, "meeting.m4a");
   assert.equal(post.body.file.type, "audio/mp4");
   assert.deepEqual(post.body.file.bytes, bytes);
@@ -786,7 +786,7 @@ test("update_transcription summary true writes one; a read-only key is refused; 
   r = await call(client, "update_transcription", { transcriptionId: TID, summary: false });
   assert.equal(r.content[0].text, "`summary` takes only true (write one now); a summary is never deleted");
   r = await call(client, "update_transcription", { transcriptionId: TID });
-  assert.equal(r.content[0].text, "give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
+  assert.equal(r.content[0].text, "give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices`, `translate` or `restore` to change");
   assert.equal(fake.requests.length, 0);
 });
 
@@ -820,7 +820,7 @@ test("update_transcription renames, shares and unshares", async () => {
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { name: "Board call" });
   assert.deepEqual(only("POST", `/v1/transcriptions/${TID}/share-links`)[0].body, { label: "Shared link" });
-  assert.deepEqual(r.structuredContent, { clonedVoices: false, metadata: {}, name: "Board call", shareUrl: "https://vocalstack.com/t/abc", transcriptionId: TID });
+  assert.deepEqual(r.structuredContent, { clonedVoices: false, metadata: {}, name: "Board call", shareUrl: "https://vocalstack.com/t/abc", transcriptionId: TID, translate: [] });
   fake.reset();
   fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx() });
   fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [{ id: "l1", url: "https://vocalstack.com/t/abc" }] } });
@@ -934,7 +934,7 @@ test("update_transcription clonedVoices patches voiceCloning with the consent be
   let r = await call(client, "update_transcription", { transcriptionId: TID, clonedVoices: true, consent: true });
   assert.equal(r.isError, undefined, r.content[0].text);
   assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { settings: { voiceCloning: true, voiceCloningConsent: true } });
-  assert.deepEqual(r.structuredContent, { clonedVoices: true, metadata: {}, name: "Episode 12", shareUrl: null, transcriptionId: TID });
+  assert.deepEqual(r.structuredContent, { clonedVoices: true, metadata: {}, name: "Episode 12", shareUrl: null, transcriptionId: TID, translate: [] });
   fake.reset();
   fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx() });
   fake.on("PATCH", `/v1/transcriptions/${TID}`, { body: tx() });
@@ -1711,6 +1711,110 @@ test("VOCALSTACK_API_URL may carry a trailing slash", async () => {
   } finally {
     await c.close();
   }
+});
+
+test("create_transcription translate and translationTiming go into the settings; a bad list is refused before any request", async () => {
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  let r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", translate: ["ES", " de "], translationTiming: "sentence" });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  const [post] = only("POST", "/v1/transcriptions");
+  assert.deepEqual(post.body.settings, { speakerLabels: "auto", translationTiming: "sentence", translate: ["es", "de"], summary: true, title: true, summaryTranslations: true });
+  fake.reset();
+  r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", translate: "es" });
+  assert.equal(r.content[0].text, '`translate` must be a list of language codes, e.g. ["es", "de"]');
+  r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", translate: ["es", 3] });
+  assert.equal(r.content[0].text, '`translate` must be a list of language codes, e.g. ["es", "de"]');
+  r = await call(client, "create_transcription", { url: "https://example.com/a.mp3", translationTiming: "word" });
+  assert.equal(r.content[0].text, "`translationTiming` must be one of phrase, sentence");
+  assert.equal(fake.requests.filter((q) => q.path !== "/v1/languages").length, 0);
+});
+
+test("update_transcription translate patches the whole list and returns it; [] takes every language out", async () => {
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("PATCH", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done"), settings: { translate: ["es", "ja"] } }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [] } });
+  let r = await call(client, "update_transcription", { transcriptionId: TID, translate: ["es", "JA"] });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { settings: { translate: ["es", "ja"] } });
+  assert.deepEqual(r.structuredContent.translate, ["es", "ja"]);
+  fake.reset();
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("PATCH", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done"), settings: { translate: [] } }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/share-links`, { body: { links: [] } });
+  r = await call(client, "update_transcription", { transcriptionId: TID, translate: [] });
+  assert.deepEqual(only("PATCH", `/v1/transcriptions/${TID}`)[0].body, { settings: { translate: [] } });
+  assert.deepEqual(r.structuredContent.translate, []);
+});
+
+test("start_broadcast translate: on the new broadcast when set up ahead, on the run with a stream, on a recorded video's transcription", async () => {
+  fake.on("POST", "/v1/broadcasts", { status: 201, body: bcast() });
+  let r = await call(client, "start_broadcast", { name: "Sunday service", translate: ["es", "de"] });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("POST", "/v1/broadcasts")[0].body, { name: "Sunday service", settings: { summary: true, title: true, summaryTranslations: true, translate: ["es", "de"] } });
+  fake.reset();
+  fake.on("POST", "/v1/broadcasts", { status: 201, body: bcast({ audioSources: [{ id: SRC, name: "radio.example", url: STREAM }] }) });
+  fake.on("POST", `/v1/broadcasts/${BID}/record`, { status: 201, body: grant() });
+  r = await call(client, "start_broadcast", { streamUrl: STREAM, translate: ["FR"] });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("POST", `/v1/broadcasts/${BID}/record`)[0].body, { audioSource: SRC, settings: { translate: ["fr"] } });
+  fake.reset();
+  fake.on("POST", "/v1/broadcasts", notLive());
+  fake.on("POST", "/v1/transcriptions", { status: 201, body: tx() });
+  r = await call(client, "start_broadcast", { streamUrl: VIDEO, translate: ["ja"] });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("POST", "/v1/transcriptions")[0].body.settings, { summary: true, title: true, summaryTranslations: true, translate: ["ja"] });
+});
+
+test("update_broadcast translate and translationTiming patch the settings and come back; a bad timing is refused", async () => {
+  fake.on("GET", `/v1/broadcasts/${BID}`, { body: bcast() });
+  fake.on("PATCH", `/v1/broadcasts/${BID}`, { body: bcast({ settings: { translate: ["es"], translationTiming: "sentence" } }) });
+  let r = await call(client, "update_broadcast", { broadcastId: BID, translate: ["ES"], translationTiming: "sentence" });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("PATCH", `/v1/broadcasts/${BID}`)[0].body, { settings: { translationTiming: "sentence", translate: ["es"] } });
+  assert.deepEqual(r.structuredContent.translate, ["es"]);
+  assert.equal(r.structuredContent.translationTiming, "sentence");
+  fake.reset();
+  fake.on("GET", `/v1/broadcasts/${BID}`, { body: bcast() });
+  fake.on("PATCH", `/v1/broadcasts/${BID}`, { body: bcast() });
+  r = await call(client, "update_broadcast", { broadcastId: BID, name: "Town hall" });
+  assert.deepEqual(r.structuredContent.translate, []);
+  assert.equal(r.structuredContent.translationTiming, "phrase");
+  fake.reset();
+  r = await call(client, "update_broadcast", { broadcastId: BID, translationTiming: "word" });
+  assert.equal(r.content[0].text, "`translationTiming` must be phrase or sentence");
+  assert.equal(fake.requests.length, 0);
+});
+
+test("get_transcription format summary carries keyPoints when the summary has them", async () => {
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/summary`, { body: { state: "ready", title: "Budget", summary: "The board met.", keyPoints: ["Budget approved", "Next meeting in May"] } });
+  const r = await call(client, "get_transcription", { transcriptionId: TID, format: "summary" });
+  assert.deepEqual(r.structuredContent.summary, { keyPoints: ["Budget approved", "Next meeting in May"], state: "ready", summary: "The board met.", title: "Budget" });
+});
+
+test("get_account says where to make an API key, on the Dashboard of the top-up link", async () => {
+  fake.on("GET", "/v1/billing", { body: { enabled: true, topUpUrl: "https://app.vocalstack.com/billing" } });
+  let r = await call(client, "get_account", {});
+  assert.equal(r.structuredContent.apiKeysUrl, "https://app.vocalstack.com/developers/keys");
+  fake.reset();
+  fake.on("GET", "/v1/billing", { body: { enabled: false } });
+  r = await call(client, "get_account", {});
+  assert.match(r.structuredContent.apiKeysUrl, /\/developers\/keys$/);
+});
+
+test("translation_pending is retryable and language_limit_reached passes through", async () => {
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/export`, apiError(503, "translation_pending", "The transcript is still being translated into Spanish. Try again in about 20 seconds.", { retryAfterS: 20 }, true));
+  let r = await call(client, "get_transcription", { transcriptionId: TID, format: "srt", lang: "es" });
+  assert.equal(r.isError, true);
+  assert.equal(r.structuredContent.error, "translation_pending");
+  assert.equal(r.structuredContent.retryable, true);
+  fake.reset();
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/export`, apiError(409, "language_limit_reached", "This transcription already has 10 languages.", {}));
+  r = await call(client, "get_transcription", { transcriptionId: TID, format: "srt", lang: "de" });
+  assert.equal(r.structuredContent.error, "language_limit_reached");
+  assert.equal(r.structuredContent.retryable, false);
 });
 
 test("the language list is read once per server and kept", () => {

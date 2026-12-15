@@ -34,6 +34,18 @@ function path(...parts: string[]): string {
   return parts.map((p, i) => (i % 2 ? encodeURIComponent(p) : p)).join("");
 }
 
+function langs(a: Args, k: string): string[] | undefined {
+  const v = a.raw[k];
+  if (v === undefined || v === null) return undefined;
+  const wrong = () => bad(`\`${k}\` must be a list of language codes, e.g. ["es", "de"]`);
+  if (!Array.isArray(v)) throw wrong();
+  return v.map((x) => {
+    const l = typeof x === "string" ? x.trim().toLowerCase() : "";
+    if (!l) throw wrong();
+    return l;
+  });
+}
+
 function present(a: Args, k: string): boolean {
   return a.raw[k] !== undefined && a.raw[k] !== null;
 }
@@ -286,6 +298,9 @@ function transcribeOptions(a: Args): Json {
   const spoken = a.str("spokenLanguage");
   if (spoken !== undefined) settings.spokenLanguage = spoken;
   settings.speakerLabels = a.oneOf("speakerLabels", ["auto", "on", "off"], "auto");
+  settings.translationTiming = a.oneOf("translationTiming", ["phrase", "sentence"], "phrase");
+  const translate = langs(a, "translate");
+  if (translate !== undefined) settings.translate = translate;
   const summary = optBool(a, "summary") ?? true;
   settings.summary = summary;
   settings.title = summary;
@@ -649,6 +664,7 @@ async function summaryOf(ctx: Context, id: string, t: Json, lang?: string): Prom
   const s = await ctx.api.get(path("/v1/transcriptions/", id, "/summary"), { lang }, ctx.signal);
   if (s.state === "ready") {
     const v: Json = { state: "ready", title: s.title ?? t.name, summary: s.summary };
+    if (Array.isArray(s.keyPoints) && s.keyPoints.length) v.keyPoints = s.keyPoints;
     put(v, "lang", s.lang);
     return v;
   }
@@ -676,8 +692,11 @@ async function writeSummary(ctx: Context, id: string, t: Json): Promise<Json> {
   if (current.state === "pending") return current;
   const made = (await ctx.api.request("POST", path("/v1/transcriptions/", id, "/summarize"), { signal: ctx.signal })).data;
   switch (made.state) {
-    case "ready":
-      return { state: "ready", title: made.title ?? t.name, summary: made.summary };
+    case "ready": {
+      const v: Json = { state: "ready", title: made.title ?? t.name, summary: made.summary };
+      if (Array.isArray(made.keyPoints) && made.keyPoints.length) v.keyPoints = made.keyPoints;
+      return v;
+    }
     case "unavailable":
       return { state: "unavailable", message: "Summaries are not available on this server." };
     case "not_requested":
@@ -756,6 +775,17 @@ async function saveSpeaker(ctx: Context, id: string, number: number, name: strin
   return out;
 }
 
+function apiKeysUrl(topUpUrl: unknown, apiOrigin: string): string {
+  try {
+    if (typeof topUpUrl === "string" && topUpUrl) return `${new URL(topUpUrl).origin}/developers/keys`;
+  } catch {}
+  try {
+    const u = new URL(apiOrigin);
+    if (u.hostname.startsWith("api.")) return `${u.protocol}//app.${u.hostname.slice(4)}/developers/keys`;
+  } catch {}
+  return "https://app.vocalstack.com/developers/keys";
+}
+
 async function getAccount(_a: Args, ctx: Context): Promise<Json> {
   const b = await ctx.api.get("/v1/billing", {}, ctx.signal);
   const l = b.limitsUsage ?? {};
@@ -775,6 +805,7 @@ async function getAccount(_a: Args, ctx: Context): Promise<Json> {
     topUpUrl: b.topUpUrl ?? null,
   };
   put(out, "monthlyCredit", b.monthlyCredit);
+  out.apiKeysUrl = apiKeysUrl(b.topUpUrl, ctx.api.origin);
   return out;
 }
 
@@ -1042,8 +1073,9 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
   const metadata = a.raw.metadata;
   if (metadata !== undefined && metadata !== null && (typeof metadata !== "object" || Array.isArray(metadata))) throw bad("`metadata` must be an object");
   const hasMetadata = metadata !== undefined && metadata !== null;
-  if (name === undefined && share === undefined && summary === undefined && cloned === undefined && restore === undefined && !hasMetadata) {
-    throw bad("give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices` or `restore` to change");
+  const translate = langs(a, "translate");
+  if (name === undefined && share === undefined && summary === undefined && cloned === undefined && translate === undefined && restore === undefined && !hasMetadata) {
+    throw bad("give at least one of `name`, `metadata`, `shareLink`, `summary`, `clonedVoices`, `translate` or `restore` to change");
   }
   if (cloned === true && !consent) throw bad(NEEDS_CONSENT);
   let t = await transcription(ctx, id);
@@ -1054,11 +1086,14 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
     throw new ToolError("invalid_state", "This transcription is in the trash; pass restore: true to bring it back.");
   }
   const written = summary === true ? await writeSummary(ctx, id, t) : undefined;
-  if (name !== undefined || cloned !== undefined || hasMetadata) {
+  if (name !== undefined || cloned !== undefined || translate !== undefined || hasMetadata) {
     const body: Json = {};
     if (name !== undefined) body.name = name;
     if (hasMetadata) body.metadata = metadata;
-    if (cloned !== undefined) body.settings = { voiceCloning: cloned, voiceCloningConsent: consent };
+    const settings: Json = {};
+    if (cloned !== undefined) Object.assign(settings, { voiceCloning: cloned, voiceCloningConsent: consent });
+    if (translate !== undefined) settings.translate = translate;
+    if (Object.keys(settings).length) body.settings = settings;
     try {
       t = (await ctx.api.request("PATCH", path("/v1/transcriptions/", id), { json: body, signal: ctx.signal })).data;
     } catch (e) {
@@ -1073,7 +1108,7 @@ async function updateTranscription(a: Args, ctx: Context): Promise<Json> {
     for (const l of links) await ctx.api.request("DELETE", path("/v1/share-links/", l.id), { signal: ctx.signal });
     links = [];
   }
-  const out: Json = { transcriptionId: t.id, name: t.name, metadata: t.metadata ?? {}, shareUrl: links[0]?.url ?? null, clonedVoices: t.settings?.voiceCloning === true };
+  const out: Json = { transcriptionId: t.id, name: t.name, metadata: t.metadata ?? {}, shareUrl: links[0]?.url ?? null, clonedVoices: t.settings?.voiceCloning === true, translate: t.settings?.translate ?? [] };
   if (restore !== undefined) out.restored = restored;
   if (written) out.summary = written;
   return out;
@@ -1088,14 +1123,18 @@ async function updateBroadcast(a: Args, ctx: Context): Promise<Json> {
   const spokenRaw = a.str("spokenLanguage");
   const speak = optBool(a, "spokenTranslations");
   const cloned = optBool(a, "clonedVoices");
+  const timingRaw = a.str("translationTiming");
+  if (timingRaw !== undefined && timingRaw !== "phrase" && timingRaw !== "sentence") throw bad("`translationTiming` must be phrase or sentence");
+  const timing = timingRaw;
+  const translate = langs(a, "translate");
   const consent = a.bool("consent");
   const restore = optBool(a, "restore");
   if (restore === false) throw bad("`restore` takes only true (bring it back from the trash); delete_broadcast moves it there");
   const onAirArg = optBool(a, "onAir");
   if (onAirArg === true) throw bad("`onAir` takes only false (end the live run); start_broadcast puts a broadcast on air");
-  const changes = [name, access, newCode, spokenRaw, speak, cloned].some((v) => v !== undefined);
+  const changes = [name, access, newCode, spokenRaw, speak, cloned, timing, translate].some((v) => v !== undefined);
   if (!changes && restore === undefined && onAirArg === undefined) {
-    throw bad("give at least one of `onAir`, `name`, `access`, `newListenerCode`, `spokenLanguage`, `spokenTranslations`, `clonedVoices` or `restore` to change");
+    throw bad("give at least one of `onAir`, `name`, `access`, `newListenerCode`, `spokenLanguage`, `spokenTranslations`, `translationTiming`, `translate`, `clonedVoices` or `restore` to change");
   }
   if (cloned === true && !consent) throw bad(NEEDS_CONSENT);
   const stopped = onAirArg === false ? await endRun(ctx, id) : undefined;
@@ -1119,6 +1158,8 @@ async function updateBroadcast(a: Args, ctx: Context): Promise<Json> {
     settings.spokenLanguage = l === "" || l === "auto" ? null : l;
   }
   if (speak !== undefined) settings.translationTts = speak;
+  if (timing !== undefined) settings.translationTiming = timing;
+  if (translate !== undefined) settings.translate = translate;
   if (cloned !== undefined) {
     settings.voiceCloning = cloned;
     settings.voiceCloningConsent = consent;
@@ -1144,7 +1185,9 @@ async function updateBroadcast(a: Args, ctx: Context): Promise<Json> {
     ...(made !== undefined ? { listenerCode: made } : {}),
     spokenLanguage: b.settings?.spokenLanguage ?? "auto",
     spokenTranslations: b.settings?.translationTts === true,
+    translationTiming: b.settings?.translationTiming ?? "phrase",
     clonedVoices: b.settings?.voiceCloning === true,
+    translate: b.settings?.translate ?? [],
     ...(restore !== undefined ? { restored } : {}),
     ...(stopped !== undefined ? { stopped } : {}),
   };
@@ -1157,8 +1200,9 @@ function notLive(e: unknown): boolean {
   return e instanceof ToolError && e.code === "invalid_options" && e.details?.reason === "not_live";
 }
 
-async function recordedAsFile(a: Args, ctx: Context, url: string, spoken: string | undefined, key: string | undefined): Promise<Json> {
+async function recordedAsFile(a: Args, ctx: Context, url: string, spoken: string | undefined, key: string | undefined, translate: string[] | undefined): Promise<Json> {
   const settings: Json = { ...SUMMARIZED };
+  if (translate !== undefined) settings.translate = translate;
   if (spoken !== undefined && spoken !== "" && spoken !== "auto") settings.spokenLanguage = spoken;
   const json: Json = { url, settings };
   const name = a.str("name");
@@ -1184,7 +1228,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
       throw bad("`spokenLanguage` and `spokenTranslations` go with `streamUrl`; to set them ahead, use update_broadcast on the new broadcast");
     }
     const name = a.str("name")?.trim() || "Live stream";
-    const made = await ctx.api.request("POST", "/v1/broadcasts", { json: { name, settings: SUMMARIZED }, idempotencyKey: key && stepKey(key, "broadcast"), signal: ctx.signal });
+    const made = await ctx.api.request("POST", "/v1/broadcasts", { json: { name, settings: { ...SUMMARIZED, ...(langs(a, "translate") ? { translate: langs(a, "translate") } : {}) } }, idempotencyKey: key && stepKey(key, "broadcast"), signal: ctx.signal });
     const b = made.data;
     return {
       broadcastId: b.id,
@@ -1197,6 +1241,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
   const url = streamUrl(a);
   const spoken = a.str("spokenLanguage")?.toLowerCase();
   const speak = a.bool("spokenTranslations");
+  const translate = langs(a, "translate");
   let b: Json;
   const given = a.optId("broadcastId");
   if (given !== undefined) {
@@ -1218,7 +1263,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
         signal: ctx.signal,
       });
     } catch (e) {
-      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key);
+      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key, translate);
       throw e;
     }
     b = made.data;
@@ -1227,6 +1272,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
   const settings: Json = {};
   if (spoken !== undefined) settings.spokenLanguage = spoken;
   if (speak) settings.translationTts = true;
+  if (translate !== undefined) settings.translate = translate;
   const record = async (source: string) =>
     ctx.api.request("POST", path("/v1/broadcasts/", b.id, "/record"), {
       json: Object.keys(settings).length ? { audioSource: source, settings } : { audioSource: source },
@@ -1253,7 +1299,7 @@ async function startBroadcast(a: Args, ctx: Context): Promise<Json> {
       if (!source) throw new ToolError("internal", "the stream was not added");
       grant = await record(source);
     } catch (e) {
-      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key);
+      if (notLive(e)) return recordedAsFile(a, ctx, url, spoken, key, translate);
       throw e;
     }
   }
