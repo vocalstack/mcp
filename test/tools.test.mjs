@@ -579,6 +579,30 @@ test("get_transcription with lang translates only the sentences on the page that
   assert.deepEqual(Object.keys(n.structuredContent), ["status"]);
 });
 
+test("get_transcription with lang: a line with no translation into it is null (empty in text), never the original", async () => {
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/transcript`, { body: snapshot() });
+  fake.on("GET", `/v1/transcriptions/${TID}/translation`, { body: { lang: "es", translations: { 11: "Hola Ana." } } });
+  let r = await call(client, "get_transcription", { transcriptionId: TID, lang: "es", format: "segments" });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual(only("GET", `/v1/transcriptions/${TID}/translation`)[0].query, { lang: "es", sentences: "11,13" });
+  assert.deepEqual(
+    r.structuredContent.segments.map((x) => [x.text, x.language]),
+    [
+      ["Hola.", "es"],
+      ["Hola Ana.", "es"],
+      [null, "en"],
+    ],
+  );
+  fake.reset();
+  fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
+  fake.on("GET", `/v1/transcriptions/${TID}/transcript`, { body: snapshot() });
+  fake.on("GET", `/v1/transcriptions/${TID}/translation`, { body: { lang: "es", translations: {} } });
+  r = await call(client, "get_transcription", { transcriptionId: TID, lang: "es" });
+  assert.equal(r.structuredContent.text, "[00:00] Ana: Hola.\n[00:03] Speaker 2: \n[01:15] Ana: ");
+  assert.doesNotMatch(r.structuredContent.text, /Hi Ana|Bye/);
+});
+
 test("get_transcription with lang: the spoken language comes back untranslated", async () => {
   fake.on("GET", `/v1/transcriptions/${TID}`, { body: tx({ job: job("done") }) });
   fake.on("GET", `/v1/transcriptions/${TID}/transcript`, { body: snapshot() });

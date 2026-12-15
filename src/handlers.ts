@@ -158,7 +158,7 @@ interface Line {
   speaker: number;
   speakerName: string;
   speakerNumber?: number;
-  text: string;
+  text: string | null;
   language?: string | null;
   words?: Json[];
 }
@@ -241,7 +241,8 @@ function page(lines: Line[], format: string, words: boolean, offset: number, lim
     out.text = slice
       .map((l) => {
         const n = speaker(l);
-        return n ? `[${mmss(l.start)}] ${n}: ${l.text.trim()}` : `[${mmss(l.start)}] ${l.text.trim()}`;
+        const t = (l.text ?? "").trim();
+        return n ? `[${mmss(l.start)}] ${n}: ${t}` : `[${mmss(l.start)}] ${t}`;
       })
       .join("\n");
   }
@@ -484,6 +485,7 @@ async function translatedLines(ctx: Context, id: string, snap: Json, t: Json, la
       lines[i].text = done;
       lines[i].language = lang;
     } else if (!(s.language && family(s.language) === family(lang))) {
+      lines[i].text = null;
       lines[i].language = s.language ?? spoken ?? null;
     }
   });
